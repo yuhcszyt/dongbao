@@ -28,6 +28,18 @@ export const waveBars = (level: number, count = 16): number[] => {
   })
 }
 
+/** 合并录音帧；微信 onFrameRecorded 给出的是分片 PCM。 */
+export const concatPcm = (chunks: ArrayBuffer[]): ArrayBuffer => {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(new Uint8Array(chunk), offset)
+    offset += chunk.byteLength
+  }
+  return merged.buffer
+}
+
 /** 16-bit mono PCM → WAV，供微信 PCM 录音上传（服务端认 RIFF/WAVE）。 */
 export const pcmToWav = (pcm: ArrayBuffer, sampleRate = 16_000): ArrayBuffer => {
   const header = new ArrayBuffer(44)

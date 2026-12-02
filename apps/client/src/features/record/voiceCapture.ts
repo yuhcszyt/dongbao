@@ -1,10 +1,10 @@
-import { pcmLevel, pcmToWav } from './audioLevel'
+import { concatPcm, pcmLevel, pcmToWav } from './audioLevel'
 
 type MpOwner = {
   start: () => void
   stop: (file: string) => void
   error: () => void
-  frame?: (level: number) => void
+  frame?: (level: number, buffer: ArrayBuffer) => void
 }
 const bindings = new WeakMap<object, { active: boolean; owner?: MpOwner; meter: boolean }>()
 
@@ -30,27 +30,47 @@ function bindMp(recorder: ReturnType<typeof uni.getRecorderManager>) {
   recorder.onFrameRecorded?.((result) => {
     const frame = result.frameBuffer
     if (!frame || !binding!.owner?.frame) return
-    binding!.owner.frame(pcmLevel(frame))
+    binding!.owner.frame(pcmLevel(frame), frame)
   })
   return binding
 }
 
-function writeWavTemp(pcmPath: string): Promise<string> {
+function userDataPath(): string {
+  const wxEnv = (globalThis as { wx?: { env?: { USER_DATA_PATH?: string } } }).wx?.env?.USER_DATA_PATH
+  return typeof wxEnv === 'string' ? wxEnv : ''
+}
+
+/** 把 PCM 写到用户目录；微信临时目录不可写，不能用 `${temp}.wav`。 */
+function writeWavToUserData(pcm: ArrayBuffer): Promise<string> {
+  const base = userDataPath()
+  if (!base) return Promise.reject(new Error('录音转存失败，请重试'))
   const fs = uni.getFileSystemManager()
+  const out = `${base}/dongbao-cry-${Date.now()}.wav`
+  const data = pcmToWav(pcm)
   return new Promise((resolve, reject) => {
-    fs.readFile({
-      filePath: pcmPath,
-      success: (read) => {
-        const pcm = read.data as ArrayBuffer
-        const wav = pcmToWav(pcm)
-        const out = `${pcmPath}.wav`
+    fs.writeFile({
+      filePath: out,
+      data,
+      success: () => resolve(out),
+      fail: () => {
+        // 部分基础库对 ArrayBuffer 更稳妥的写法是 Uint8Array
         fs.writeFile({
           filePath: out,
-          data: wav,
+          data: new Uint8Array(data),
           success: () => resolve(out),
           fail: () => reject(new Error('录音转存失败，请重试')),
         })
       },
+    })
+  })
+}
+
+function readPcmFile(path: string): Promise<ArrayBuffer> {
+  const fs = uni.getFileSystemManager()
+  return new Promise((resolve, reject) => {
+    fs.readFile({
+      filePath: path,
+      success: (read) => resolve(read.data as ArrayBuffer),
       fail: () => reject(new Error('无法读取录音，请重试')),
     })
   })
@@ -74,6 +94,7 @@ export function createVoiceCapture(handlers: {
   let release: (() => void) | undefined
   let starting = false
   let recording = false
+  let pcmChunks: ArrayBuffer[] = []
 
   function clean() {
     clearTimeout(timer)
@@ -88,6 +109,7 @@ export function createVoiceCapture(handlers: {
 
   function cancel() {
     generation++
+    pcmChunks = []
     const stop = stopNative
     clean()
     try { stop?.() } catch { /* 取消不能阻塞关闭 */ }
@@ -97,6 +119,7 @@ export function createVoiceCapture(handlers: {
     if (starting || recording) return
     starting = true
     const current = ++generation
+    pcmChunks = []
     const begin = () => {
       if (current !== generation) return
       starting = false
@@ -109,22 +132,38 @@ export function createVoiceCapture(handlers: {
       if (current !== generation) return
       const duration = Math.min(60_000, Date.now() - startedAt)
       const stamp = new Date(startedAt).toISOString()
+      pcmChunks = []
       clean()
       generation++
       if (duration < minimumMs) handlers.failed(options.shortMessage ?? '没听完整，请再说一遍，至少说两秒。')
       else handlers.stopped(file, duration, stamp)
     }
+    const failConvert = (error: Error) => {
+      if (current !== generation) return
+      pcmChunks = []
+      clean()
+      generation++
+      handlers.failed(error.message || '录音转存失败，请重试')
+    }
     const done = (file: string | Blob) => {
-      if (meter && typeof file === 'string' && !/\.wav$/i.test(file)) {
-        void writeWavTemp(file).then(finish, (error: Error) => {
-          if (current !== generation) return
-          clean()
-          generation++
-          handlers.failed(error.message || '录音转存失败，请重试')
-        })
+      if (!(meter && typeof file === 'string')) {
+        finish(file)
         return
       }
-      finish(file)
+      // 优先用帧缓存封 WAV，写到 USER_DATA_PATH；微信临时目录不可写。
+      const chunks = pcmChunks
+      pcmChunks = []
+      if (chunks.length) {
+        void writeWavToUserData(concatPcm(chunks)).then(finish, failConvert)
+        return
+      }
+      if (/\.wav$/i.test(file)) {
+        finish(file)
+        return
+      }
+      void readPcmFile(file)
+        .then((pcm) => writeWavToUserData(pcm))
+        .then(finish, failConvert)
     }
     try {
       if (import.meta.env.UNI_PLATFORM === 'h5') {
@@ -179,7 +218,13 @@ export function createVoiceCapture(handlers: {
           start: begin,
           stop: done,
           error: onError,
-          frame: meter ? (value) => { if (current === generation) handlers.level?.(value) } : undefined,
+          frame: meter
+            ? (value, buffer) => {
+              if (current !== generation) return
+              pcmChunks.push(buffer.slice(0))
+              handlers.level?.(value)
+            }
+            : undefined,
         }
         binding.active = true
         binding.meter = meter

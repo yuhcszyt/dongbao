@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { isAudiblePeak, pcmLevel, pcmToWav, QUIET_PEAK, waveBars } from './audioLevel'
+import { concatPcm, isAudiblePeak, pcmLevel, pcmToWav, QUIET_PEAK, waveBars } from './audioLevel'
 
 it('pcmLevel 从 Int16 帧算出 0–1 音量', () => {
   const silent = new Int16Array(64)
@@ -27,4 +27,10 @@ it('pcmToWav 写出可识别的 RIFF/WAVE 头', () => {
   expect(String.fromCharCode(...wav.slice(0, 4))).toBe('RIFF')
   expect(String.fromCharCode(...wav.slice(8, 12))).toBe('WAVE')
   expect(wav.byteLength).toBe(44 + pcm.byteLength)
+})
+
+it('concatPcm 按顺序拼帧', () => {
+  const a = new Uint8Array([1, 2]).buffer
+  const b = new Uint8Array([3, 4, 5]).buffer
+  expect(Array.from(new Uint8Array(concatPcm([a, b])))).toEqual([1, 2, 3, 4, 5])
 })
