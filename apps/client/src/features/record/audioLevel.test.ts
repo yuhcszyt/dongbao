@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { concatPcm, isAudiblePeak, pcmLevel, pcmToWav, QUIET_PEAK, waveBars } from './audioLevel'
+import { concatPcm, frameEnergy, isAudiblePeak, pcmLevel, pcmToWav, QUIET_PEAK, waveBars } from './audioLevel'
 
 it('pcmLevel 从 Int16 帧算出 0–1 音量', () => {
   const silent = new Int16Array(64)
@@ -33,4 +33,12 @@ it('concatPcm 按顺序拼帧', () => {
   const a = new Uint8Array([1, 2]).buffer
   const b = new Uint8Array([3, 4, 5]).buffer
   expect(Array.from(new Uint8Array(concatPcm([a, b])))).toEqual([1, 2, 3, 4, 5])
+})
+
+it('frameEnergy 对非静音帧给出正电平', () => {
+  const quiet = new Uint8Array(32).fill(128)
+  const loud = new Uint8Array(32)
+  for (let index = 0; index < loud.length; index += 1) loud[index] = index % 2 ? 255 : 0
+  expect(frameEnergy(quiet.buffer)).toBe(0)
+  expect(frameEnergy(loud.buffer)).toBeGreaterThan(QUIET_PEAK)
 })

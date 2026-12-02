@@ -26,18 +26,7 @@ beforeEach(() => {
     start: vi.fn(() => callbacks.start?.()),
     stop: vi.fn(() => callbacks.stop?.({ tempFilePath: 'voice.wav' })),
   }
-  vi.stubGlobal('wx', { env: { USER_DATA_PATH: '/user' } })
-  vi.stubGlobal('uni', {
-    getRecorderManager: () => recorder,
-    getFileSystemManager: () => ({
-      readFile: vi.fn((opts: { success: (result: { data: ArrayBuffer }) => void }) => {
-        opts.success({ data: new Int16Array([0, 1000, -1000, 0]).buffer })
-      }),
-      writeFile: vi.fn((opts: { filePath: string; success: () => void }) => {
-        opts.success()
-      }),
-    }),
-  })
+  vi.stubGlobal('uni', { getRecorderManager: () => recorder })
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 const handlers = () => ({ started: vi.fn(), stopped: vi.fn(), failed: vi.fn(), level: vi.fn() })
@@ -48,12 +37,12 @@ it('不同页面重复录音只注册一次微信监听，一次录音只提交�
   await one.start()
   await vi.advanceTimersByTimeAsync(2500)
   one.stop()
-  await vi.waitFor(() => expect(first.stopped).toHaveBeenCalledTimes(1))
   await two.start()
   await vi.advanceTimersByTimeAsync(2500)
   two.stop()
-  await vi.waitFor(() => expect(second.stopped).toHaveBeenCalledTimes(1))
   expect(recorder.onStop).toHaveBeenCalledTimes(1)
+  expect(first.stopped).toHaveBeenCalledTimes(1)
+  expect(second.stopped).toHaveBeenCalledTimes(1)
 })
 
 it('取消不上传，60 秒到达时自动提交', async () => {
@@ -78,21 +67,22 @@ it('过短录音保持录制，权限失败后可重新开始', async () => {
   expect(recorder.start).toHaveBeenCalledTimes(2)
 })
 
-it('带 level 时用 PCM 帧回调，并写到用户目录 wav', async () => {
-  recorder.stop = vi.fn(() => callbacks.stop?.({ tempFilePath: 'wxfile://tmp/voice.pcm' }))
+it('带 level 时用 mp3 帧回调，停录直接交临时文件不转存', async () => {
+  recorder.stop = vi.fn(() => callbacks.stop?.({ tempFilePath: 'wxfile://tmp/voice.mp3' }))
   const events = handlers()
   const voice = createVoiceCapture(events)
   await voice.start()
-  expect(recorder.start).toHaveBeenCalledWith(expect.objectContaining({ format: 'PCM', frameSize: 4 }))
-  const loud = new Int16Array(32)
-  for (let index = 0; index < loud.length; index += 1) loud[index] = 12000
-  callbacks.frame?.({ frameBuffer: loud.buffer })
+  expect(recorder.start).toHaveBeenCalledWith(expect.objectContaining({ format: 'mp3', frameSize: 4 }))
+  const frame = new Uint8Array(64)
+  for (let index = 0; index < frame.length; index += 1) frame[index] = index % 2 ? 220 : 30
+  callbacks.frame?.({ frameBuffer: frame.buffer })
   expect(events.level).toHaveBeenCalled()
   expect(events.level.mock.calls[0]?.[0]).toBeGreaterThan(0)
   await vi.advanceTimersByTimeAsync(2500)
   voice.stop()
-  await vi.waitFor(() => expect(events.stopped).toHaveBeenCalledTimes(1))
-  expect(String(events.stopped.mock.calls[0]?.[0])).toMatch(/^\/user\/dongbao-cry-\d+\.wav$/)
+  expect(events.stopped).toHaveBeenCalledTimes(1)
+  expect(events.stopped.mock.calls[0]?.[0]).toBe('wxfile://tmp/voice.mp3')
+  expect(events.failed).not.toHaveBeenCalled()
 })
 
 it('H5 取消后才批准麦克风时立即释放权限，不启动录音', async () => {

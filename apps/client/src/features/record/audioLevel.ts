@@ -14,6 +14,18 @@ export const pcmLevel = (frame: ArrayBuffer): number => {
   return Math.min(1, Math.sqrt(sum / samples.length))
 }
 
+/** mp3 帧无法直接当 PCM；用字节能量驱动波形，只服务可视化。 */
+export const frameEnergy = (frame: ArrayBuffer): number => {
+  const bytes = new Uint8Array(frame)
+  if (!bytes.length) return 0
+  let sum = 0
+  for (let index = 0; index < bytes.length; index += 1) {
+    const sample = (bytes[index]! - 128) / 128
+    sum += sample * sample
+  }
+  return Math.min(1, Math.sqrt(sum / bytes.length) * 1.8)
+}
+
 export const isAudiblePeak = (peak: number) => peak >= QUIET_PEAK
 
 /** 用当前电平生成竖条高度（0–1），中间高、两侧低，并带轻微抖动感。 */
