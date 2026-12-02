@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onLoad, onHide, onShow } from '@dcloudio/uni-app'
 import { api } from '@/services/api'
 import { errorText } from '@/features/record/store'
 import { cryAnalysisStore } from '@/features/content/cryAnalysis'
@@ -9,21 +9,37 @@ const result = computed(() => cryAnalysisStore.state.current)
 
 onLoad((query) => { if (query?.id) void cryAnalysisStore.select(String(query.id)); else cryAnalysisStore.reset() })
 
+let visible = true
+let askedFor: string | null = null
+onShow(() => { visible = true })
+onHide(() => { visible = false })
 const busy = ref(false)
 const error = ref('')
-async function askDongbao() {
+
+async function askDongbao(auto = false) {
   if (!result.value || busy.value) return
   const analysis = result.value
+  if (auto && (analysis.explanation || askedFor === analysis.id)) return
+  askedFor = analysis.id
   busy.value = true
   error.value = ''
   try {
     const reply = await api.explainCry(analysis.id)
-    if (result.value?.id !== analysis.id) return
+    if (!visible || result.value?.id !== analysis.id) return
     analysis.explanation = reply.answer
-    uni.switchTab({ url: '/pages/ai/index' })
-  } catch (reason) { error.value = errorText(reason) }
-  finally { busy.value = false }
+  } catch (reason) {
+    if (visible && result.value?.id === analysis.id) {
+      error.value = errorText(reason)
+      if (auto) askedFor = null
+    }
+  } finally {
+    if (result.value?.id === analysis.id) busy.value = false
+  }
 }
+
+watch(result, (current) => {
+  if (current && !current.explanation) void askDongbao(true)
+}, { immediate: true })
 
 function backToCry() {
   uni.navigateBack({ fail: () => uni.navigateTo({ url: '/pages/cry/index' }) })
@@ -60,8 +76,9 @@ function backToCry() {
       <text class="muted">{{ result.explanation.summary }}</text>
       <text v-for="line in result.explanation.actions" :key="line" class="muted">{{ line }}</text>
     </view>
+    <text v-else-if="busy" class="notice">正在结合近期记录生成解释…</text>
     <text v-if="error" class="notice">{{ error }}</text>
-    <button class="primary" :disabled="!result || busy" @click="askDongbao">{{ busy ? '正在结合记录…' : '结合记录问懂宝' }}</button>
+    <button class="primary" :disabled="!result || busy" @click="askDongbao(false)">{{ busy ? '正在结合记录…' : result?.explanation ? '重新结合记录' : '结合记录问懂宝' }}</button>
     <button class="outline" @click="backToCry">重新录音</button>
     <text class="notice">{{ result?.disclaimer || '仅供育儿参考，不用于医疗诊断' }}</text>
   </view>
@@ -74,7 +91,7 @@ function backToCry() {
 .card { margin-top: 14px; border-radius: 19px; background: var(--db-surface); border: 1px solid var(--db-border); padding: 17px; }
 .tag { display: inline-block; padding: 4px 10px; border-radius: 20px; background: var(--db-soft); color: var(--db-primary); font-size: 14px; }
 .title { display: block; margin: 14px 0 8px; font-size: 22px; font-weight: 800; }
-.muted { display: block; color: var(--db-muted); font-size: 13px; line-height: 1.55; }
+.muted { display: block; color: var(--db-muted); font-size: 14px; line-height: 1.55; }
 .card-title { display: block; font-size: 16px; font-weight: 800; margin-bottom: 10px; }
 .candidate { padding: 12px 0; border-bottom: 1px solid var(--db-border); }
 .candidate:last-of-type { border-bottom: 0; }
