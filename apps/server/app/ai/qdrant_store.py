@@ -7,6 +7,7 @@ from uuid import UUID
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
+from qdrant_client.http.exceptions import ApiException
 
 from .embedding import COLLECTION, vector_dim
 
@@ -95,16 +96,20 @@ def search_approved(
     client: QdrantClient | None = None,
 ) -> list:
     q = client or get_qdrant()
-    ensure_collection(q)
-    result = q.query_points(
-        collection_name=COLLECTION,
-        query=vector,
-        query_filter=qm.Filter(
-            must=[qm.FieldCondition(key="review_status", match=qm.MatchValue(value="approved"))]
-        ),
-        limit=top_k,
-        score_threshold=score_threshold,
-    )
+    try:
+        ensure_collection(q)
+        result = q.query_points(
+            collection_name=COLLECTION,
+            query=vector,
+            query_filter=qm.Filter(
+                must=[qm.FieldCondition(key="review_status", match=qm.MatchValue(value="approved"))]
+            ),
+            limit=top_k,
+            score_threshold=score_threshold,
+        )
+    except ApiException as exc:
+        logger.warning("知识库检索暂时不可用（%s）", type(exc).__name__)
+        return []
     return list(result.points)
 
 

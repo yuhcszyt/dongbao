@@ -8,8 +8,12 @@ from pathlib import Path
 
 from .providers import ProviderUnavailable
 
-# 浏览器 MediaRecorder 常落 webm；腾讯一句话识别 VoiceFormat 没有 webm。
-NEEDS_WAV_CONVERT = frozenset({"audio/webm", "audio/ogg", "application/ogg"})
+MAX_AUDIO_SECONDS = 60
+# 缺少无间隙播放元数据的 MP3 可能把编码填充计入时长。
+MP3_PADDING_TOLERANCE_MS = 100
+
+# 浏览器 WebM 和裸 AAC 统一转成 ASR 可识别的 WAV。
+NEEDS_WAV_CONVERT = frozenset({"audio/aac", "audio/webm", "audio/ogg", "application/ogg"})
 
 
 def ffmpeg_available() -> bool:

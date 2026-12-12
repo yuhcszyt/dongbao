@@ -1,8 +1,15 @@
 """Phase 2：RAG tool + /ai/chat（无外网大模型时走降级路径）。"""
+from unittest.mock import Mock
 from uuid import uuid4
+
+import httpx
+import pytest
+from qdrant_client.http.exceptions import ResponseHandlingException
+from sqlalchemy import select
 
 from fastapi.testclient import TestClient
 
+from app.ai.models import RagDocument
 from app.ai.qdrant_store import ensure_collection
 from app.ai.seed import seed_knowledge
 from app.ai.tools import BabyScope
@@ -17,8 +24,6 @@ def _create_baby(client: TestClient, headers: dict) -> str:
 
 
 def test_ensure_seeded_skips_missing_seed_file(monkeypatch, tmp_path):
-    from unittest.mock import Mock
-
     from app.ai import seed
 
     monkeypatch.setattr(seed, "SEED_PATH", tmp_path / "missing.json")
@@ -258,3 +263,36 @@ def test_chat_with_own_image_accepted_without_model(auth):
     )
     assert response.status_code == 200, response.text
     assert "图片" in response.json()["answer"]["summary"] or response.json()["answer"]["summary"]
+
+@pytest.mark.parametrize("failure_stage", ["initialize", "index", "search"])
+def test_chat_degrades_when_vector_store_is_unavailable(auth, monkeypatch, failure_stage):
+    from app.ai import qdrant_store
+
+    local_index = qdrant_store.get_qdrant()
+    if failure_stage == "search":
+        with SessionLocal() as db:
+            assert seed_knowledge(db) > 0
+    unavailable = Mock(wraps=local_index)
+    offline = ResponseHandlingException(httpx.ConnectError("offline"))
+    if failure_stage == "initialize":
+        unavailable.get_collections.side_effect = offline
+    elif failure_stage == "index":
+        unavailable.upsert.side_effect = offline
+    unavailable.query_points.side_effect = offline
+    monkeypatch.setattr(qdrant_store, "_client", unavailable)
+
+    headers = auth()
+    client = TestClient(app, raise_server_exceptions=False)
+    baby_id = _create_baby(client, headers)
+    response = client.post(
+        "/api/v1/ai/chat", headers=headers,
+        json={"baby_id": baby_id, "message": "今天记录了什么？"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["answer"]["sources"] == []
+    with SessionLocal() as db:
+        seeded = db.scalar(select(RagDocument.id).limit(1)) is not None
+        assert seeded == (failure_stage == "search")
+    history = client.get("/api/v1/ai/conversations/active", headers=headers, params={"baby_id": baby_id})
+    assert history.status_code == 200, history.text
+    assert [item["role"] for item in history.json()["messages"]] == ["user", "assistant"]

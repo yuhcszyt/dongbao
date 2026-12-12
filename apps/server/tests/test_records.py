@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import shutil
+import subprocess
 import wave
 
 import pytest
@@ -198,3 +200,50 @@ def test_upload_mpeg_falls_back_to_reported_duration_when_mutagen_fails(auth, mo
     assert response.status_code == 201, response.text
     assert response.json()["duration_ms"] == 1500
     assert response.json()["mime_type"] == "audio/mpeg"
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="本机未装 ffmpeg")
+@pytest.mark.parametrize(
+    "format,seconds,codec_args,expected_status,expected_mime",
+    [
+        ("mp3", 60, ["-c:a", "libmp3lame", "-write_xing", "0"], 201, "audio/mpeg"),
+        ("mp3", 61, ["-c:a", "libmp3lame", "-write_xing", "0"], 422, None),
+        ("adts", 1, ["-c:a", "aac"], 201, "audio/aac"),
+    ],
+)
+def test_encoded_cry_upload(auth, format, seconds, codec_args, expected_status, expected_mime):
+    audio = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000",
+         "-t", str(seconds), *codec_args, "-f", format, "pipe:1"],
+        check=True, capture_output=True, timeout=15,
+    ).stdout
+    headers = auth()
+    baby_id = create_baby(headers)
+    response = client.post(
+        "/api/v1/media", headers=headers,
+        data={"baby_id": baby_id, "purpose": "cry_analysis", "duration_ms": seconds * 1000},
+        files={"file": ("voice", audio, "application/octet-stream")},
+    )
+    assert response.status_code == expected_status, response.text
+    if expected_status == 422:
+        assert response.json()["error"]["code"] == "audio_too_long"
+    else:
+        assert response.json()["mime_type"] == expected_mime
+        if format == "mp3":
+            analysis = client.post(
+                "/api/v1/cry-analyses", headers=headers,
+                json={"baby_id": baby_id, "media_id": response.json()["id"]},
+            )
+            assert analysis.status_code == 422
+            assert "提示音" in analysis.json()["error"]["message"]
+
+
+def test_damaged_mp3_returns_recoverable_error(auth):
+    headers = auth()
+    baby_id = create_baby(headers)
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/api/v1/media", headers=headers,
+        data={"baby_id": baby_id, "duration_ms": 1000},
+        files={"file": ("broken.mp3", b"ID3" + bytes(60), "audio/mpeg")},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "invalid_audio"

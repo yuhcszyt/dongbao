@@ -8,6 +8,8 @@ import math
 import subprocess
 from typing import Any
 
+from ..record.audio_convert import MAX_AUDIO_SECONDS, MP3_PADDING_TOLERANCE_MS
+
 MODEL_ID = "Wiam/distilhubert-finetuned-babycry-v7"
 MODEL_REVISION = "b409a7fc4eec84b80965760ef4cd6691e4e7138c"
 
@@ -88,8 +90,11 @@ def ensure_audible(path: Path) -> np.ndarray:
     samples = np.frombuffer(converted, dtype="<i2").astype(np.float32) / 32768
     if len(samples) < 16_000:
         raise InvalidCryAudio("录音太短，请至少录制 1 秒清晰哭声")
-    if len(samples) > 960_000:
+    max_samples = MAX_AUDIO_SECONDS * 16_000
+    padding_samples = MP3_PADDING_TOLERANCE_MS * 16 if path.suffix.lower() == ".mp3" else 0
+    if len(samples) > max_samples + padding_samples:
         raise InvalidCryAudio("录音超过 60 秒，请截取一段清晰哭声")
+    samples = samples[:max_samples]
     rms = float(np.sqrt(np.mean(samples ** 2)))
     if rms < 0.002:
         raise InvalidCryAudio("没有听到清晰声音，请靠近宝宝重新录制")

@@ -7,7 +7,7 @@ import wave
 import httpx
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse
-from mutagen import File as MutagenFile
+from mutagen import File as MutagenFile, MutagenError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..auth.dependencies import api_error as error, current_user
 from ..auth.models import User
 from ..config import get_config
+from .audio_convert import MAX_AUDIO_SECONDS, MP3_PADDING_TOLERANCE_MS
 from .database import get_db
 from .models import Baby, BabyRecord, MediaAsset, RecordDraft, RecordMedia, now
 from .providers import ProviderUnavailable, extract_draft, transcribe_audio
@@ -26,7 +27,6 @@ router = APIRouter()
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_AUDIO_SECONDS = 60
 RECORD_TYPES = {"feeding", "complementary_food", "vitamin_ad", "sleep", "stool", "diaper", "crying", "growth", "vaccine", "medication", "custom"}
 
 
@@ -88,12 +88,13 @@ MAGIC = {
     "image/png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
     "audio/wav": lambda b: len(b) > 12 and b.startswith(b"RIFF") and b[8:12] == b"WAVE",
     "audio/x-wav": lambda b: len(b) > 12 and b.startswith(b"RIFF") and b[8:12] == b"WAVE",
-    "audio/mpeg": lambda b: b.startswith(b"ID3") or (len(b) > 1 and b[0] == 0xFF and b[1] & 0xE0 == 0xE0),
+    "audio/aac": lambda b: len(b) >= 7 and b[0] == 0xFF and b[1] & 0xF6 == 0xF0,
+    "audio/mpeg": lambda b: b.startswith(b"ID3") or (len(b) > 1 and b[0] == 0xFF and b[1] & 0xE0 == 0xE0 and b[1] & 0x06),
     "audio/mp4": lambda b: len(b) > 12 and b[4:8] == b"ftyp",
     "audio/x-m4a": lambda b: len(b) > 12 and b[4:8] == b"ftyp",
     "audio/webm": lambda b: b.startswith(b"\x1aE\xdf\xa3"),
 }
-EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/webm": ".webm"}
+EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/aac": ".aac", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/webm": ".webm"}
 # uni.uploadFile 在小程序/开发者工具里常把录音标成 octet-stream 或错误 MIME，以魔数为准。
 OPAQUE_TYPES = {"", "application/octet-stream", "binary/octet-stream"}
 
@@ -123,7 +124,10 @@ def audio_duration_ms(mime: str, data: bytes, reported_duration_ms: int | None) 
         if reported_duration_ms is None or reported_duration_ms <= 0:
             raise error(422, "invalid_audio", "无法读取录音时长，请重新录制")
         return reported_duration_ms
-    parsed = MutagenFile(BytesIO(data))
+    try:
+        parsed = MutagenFile(BytesIO(data))
+    except MutagenError as exc:
+        raise error(422, "invalid_audio", "无法读取录音，请重新录制") from exc
     if parsed and getattr(parsed, "info", None) and getattr(parsed.info, "length", None):
         return round(parsed.info.length * 1000)
     # 开发者工具录音 mutagen 读不出时长时，退回客户端上报的录音时长。
@@ -152,7 +156,8 @@ async def upload_media(baby_id: UUID = Form(...), reported_duration_ms: int | No
     duration_ms = None
     if mime.startswith("audio/"):
         duration_ms = audio_duration_ms(mime, data, reported_duration_ms)
-        if duration_ms > MAX_AUDIO_SECONDS * 1000:
+        padding_ms = MP3_PADDING_TOLERANCE_MS if mime == "audio/mpeg" else 0
+        if duration_ms > MAX_AUDIO_SECONDS * 1000 + padding_ms:
             raise error(422, "audio_too_long", f"录音不能超过 {MAX_AUDIO_SECONDS} 秒")
     if purpose == "cry_analysis" and not mime.startswith("audio/"):
         raise error(422, "invalid_cry_audio", "哭声分析需要音频文件")

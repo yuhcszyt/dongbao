@@ -47,7 +47,7 @@ def fallback_without_model(scope: BabyScope, message: str, *, has_image: bool = 
         summary = "已用向量库检索到相关专业要点；当前未配置大模型，以下为知识摘要。"
         reasons = [k["content"][:120] for k in knowledge[:3] if "content" in k]
     else:
-        summary = "大模型未配置，且知识库暂无足够相关条目。"
+        summary = "大模型未配置，本次未能从知识库获取相关条目。"
         reasons = ["请配置 MODEL_API_KEY 后获得完整结构化回答。"]
 
     return ParentingAnswer(

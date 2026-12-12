@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
+from qdrant_client.http.exceptions import ApiException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .embedding import EmbeddingUnavailable, embed_texts
 from .models import RagChunk, RagDocument, now
 from .qdrant_store import ensure_collection, upsert_chunk, wipe_collection
+
+logger = logging.getLogger(__name__)
 
 # 开发态：apps/server/app/ai/seed.py → parents[4] 是仓库根
 # 容器态：/app/app/ai/seed.py → parents[4] 不存在，回落到 /app，配合 SEED_PATH 环境变量
@@ -31,8 +35,8 @@ def seed_knowledge(db: Session, *, path: Path | None = None, force: bool = False
 
     需要可用的远程 embedding（或测试 EMBEDDING_ALLOW_HASH=1）。
     """
-    ensure_collection()
     docs = load_seed_file(path)
+    ensure_collection()
     written = 0
     for raw in docs:
         doc_id = UUID(raw["id"])
@@ -84,14 +88,15 @@ def seed_knowledge(db: Session, *, path: Path | None = None, force: bool = False
 
 
 def ensure_seeded(db: Session) -> None:
-    """若库中尚无 approved 文档则自动 seed。无种子文件或 embedding 时跳过（聊天仍可用宝宝 tools）。"""
+    """知识库为空时尝试导入种子，依赖不可用时允许聊天继续。"""
     has_any = db.scalar(select(RagDocument.id).limit(1))
     if has_any is not None:
         return
     try:
         seed_knowledge(db)
-    except (EmbeddingUnavailable, FileNotFoundError):
-        return
+    except (EmbeddingUnavailable, FileNotFoundError, ApiException) as exc:
+        db.rollback()
+        logger.warning("暂时跳过知识库初始化（%s）", type(exc).__name__)
 
 
 def reseed_all(db: Session) -> int:
